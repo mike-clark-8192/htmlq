@@ -10,6 +10,7 @@ mod pretty_print;
 use clap::{App, Arg, ArgMatches};
 use kuchiki::traits::*;
 use kuchiki::NodeRef;
+use pretty_print::PrettyBlockRules;
 use std::borrow::BorrowMut;
 use std::error::Error;
 use std::fs::File;
@@ -27,6 +28,9 @@ struct Config {
     text_only: bool,
     ignore_whitespace: bool,
     pretty_print: bool,
+    indent: usize,
+    delete_blank_lines: bool,
+    pretty_block_rules: PrettyBlockRules,
     remove_nodes: Option<Vec<String>>,
     attributes: Option<Vec<String>>,
 }
@@ -48,6 +52,16 @@ impl Config {
 
         let base = matches.value_of("base").map(|b| b.to_owned());
 
+        let indent = matches
+            .value_of("indent")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(2);
+
+        let pretty_block_rules = matches
+            .value_of("pretty_block")
+            .map(|s| PrettyBlockRules::parse(s))
+            .unwrap_or_else(PrettyBlockRules::new);
+
         Some(Config {
             input_path: String::from(matches.value_of("filename").unwrap_or("-")),
             output_path: String::from(matches.value_of("output").unwrap_or("-")),
@@ -56,6 +70,9 @@ impl Config {
             text_only: matches.is_present("text_only"),
             ignore_whitespace: matches.is_present("ignore_whitespace"),
             pretty_print: matches.is_present("pretty_print"),
+            indent,
+            delete_blank_lines: matches.is_present("delete_blank_lines"),
+            pretty_block_rules,
             remove_nodes,
             attributes,
             selector,
@@ -73,6 +90,9 @@ impl Default for Config {
             detect_base: false,
             ignore_whitespace: true,
             pretty_print: true,
+            indent: 2,
+            delete_blank_lines: false,
+            pretty_block_rules: PrettyBlockRules::new(),
             text_only: false,
             remove_nodes: None,
             attributes: Some(vec![]),
@@ -109,6 +129,21 @@ fn serialize_text(node: &NodeRef, ignore_whitespace: bool) -> String {
     result
 }
 
+fn write_output(output: &mut dyn io::Write, content: &str, delete_blank_lines: bool) {
+    if delete_blank_lines {
+        let filtered: String = content
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !filtered.is_empty() {
+            writeln!(output, "{}", filtered).ok();
+        }
+    } else {
+        writeln!(output, "{}", content).ok();
+    }
+}
+
 fn get_config<'a, 'b>() -> App<'a, 'b> {
     App::new("htmlq")
         .version("0.4.0")
@@ -137,6 +172,22 @@ fn get_config<'a, 'b>() -> App<'a, 'b> {
                 .help("Pretty-print the serialised output"),
         )
         .arg(
+            Arg::with_name("indent")
+                .short("i")
+                .long("indent")
+                .takes_value(true)
+                .value_name("N")
+                .help("Number of spaces to use for indentation when pretty printing (default: 2)"),
+        )
+        .arg(
+            Arg::with_name("pretty_block")
+                .short("P")
+                .long("pretty-block")
+                .takes_value(true)
+                .value_name("RULES")
+                .help("Comma-separated list of tag names to apply block styling to. The special tag name * matches all tags. Prefix any name with ! for inline styling. Last match wins."),
+        )
+        .arg(
             Arg::with_name("text_only")
                 .short("t")
                 .long("text")
@@ -147,6 +198,12 @@ fn get_config<'a, 'b>() -> App<'a, 'b> {
                 .short("w")
                 .long("ignore-whitespace")
                 .help("When printing text nodes, ignore those that consist entirely of whitespace"),
+        )
+        .arg(
+            Arg::with_name("delete_blank_lines")
+                .short("d")
+                .long("delete-blank-lines")
+                .help("Delete blank lines from output"),
         )
         .arg(
             Arg::with_name("attribute")
@@ -242,20 +299,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
 
             if config.text_only {
-                // let content = serialize_text(node, config.ignore_whitespace);
-                // output.write_all(format!("{}\n", content).as_ref()).ok();
-                writeln!(output, "{}", serialize_text(node, config.ignore_whitespace)).ok();
+                let content = serialize_text(node, config.ignore_whitespace);
+                write_output(&mut output, &content, config.delete_blank_lines);
                 return;
             }
 
             if config.pretty_print {
-                // let content = pretty_print::pretty_print(node);
-                // output.write_all(content.as_ref()).ok();
-                writeln!(output, "{}", pretty_print::pretty_print(node)).ok();
+                let content = pretty_print::pretty_print(node, config.indent, &config.pretty_block_rules);
+                write_output(&mut output, &content, config.delete_blank_lines);
                 return;
             }
 
-            writeln!(output, "{}", node.to_string()).ok();
+            let content = node.to_string();
+            write_output(&mut output, &content, config.delete_blank_lines);
             // let mut content: Vec<u8> = Vec::new();
             // let Ok(_) = node.serialize(&mut content) else {
             //     return
